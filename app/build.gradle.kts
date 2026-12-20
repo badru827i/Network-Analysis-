@@ -4,10 +4,45 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val googleWebClientId: String = (project.findProperty("GOOGLE_WEB_CLIENT_ID") as String?)
+val googleWebClientId: String = (
+    (project.findProperty("GOOGLE_WEB_CLIENT_ID") as String?)
+        ?: System.getenv("GOOGLE_WEB_CLIENT_ID")
+)
     ?.trim()
     .orEmpty()
+    .replace("\\", "")
     .replace("\"", "")
+
+val releaseKeystorePath: String? = (
+    System.getenv("RELEASE_KEYSTORE_PATH")
+        ?: (project.findProperty("RELEASE_KEYSTORE_PATH") as String?)
+)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystorePassword: String? = (
+    System.getenv("RELEASE_KEYSTORE_PASSWORD")
+        ?: (project.findProperty("RELEASE_KEYSTORE_PASSWORD") as String?)
+)?.takeIf { it.isNotEmpty() }
+
+val releaseKeyAlias: String? = (
+    System.getenv("RELEASE_KEY_ALIAS")
+        ?: (project.findProperty("RELEASE_KEY_ALIAS") as String?)
+)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeyPassword: String? = (
+    System.getenv("RELEASE_KEY_PASSWORD")
+        ?: (project.findProperty("RELEASE_KEY_PASSWORD") as String?)
+)?.takeIf { it.isNotEmpty() }
+
+val releaseKeystoreFile: java.io.File? = releaseKeystorePath?.let { path ->
+    val candidate = java.io.File(path)
+    if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
+
+val hasReleaseSigning: Boolean = releaseKeystoreFile != null &&
+    releaseKeystoreFile.isFile &&
+    !releaseKeystorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
 
 android {
     namespace = "com.badru827i.networkanalysis"
@@ -28,6 +63,17 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -36,6 +82,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

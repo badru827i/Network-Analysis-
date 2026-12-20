@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - "redesign/**"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
@@ -19,9 +21,11 @@ concurrency:
 
 jobs:
   build-and-audit:
-    name: Build, Test, Lint & APK Audit
+    name: Build, Test, Lint & Debug APK Audit
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -47,14 +51,12 @@ jobs:
         env:
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
-          if [ -n "$GOOGLE_WEB_CLIENT_ID" ]; then
-            gradle --no-daemon testDebugUnitTest lintDebug assembleDebug --stacktrace -PGOOGLE_WEB_CLIENT_ID="$GOOGLE_WEB_CLIENT_ID"
-          else
-            gradle --no-daemon testDebugUnitTest lintDebug assembleDebug --stacktrace
-          fi
+          set -euo pipefail
+          gradle --no-daemon testDebugUnitTest lintDebug assembleDebug --stacktrace
 
-      - name: Inspect APK Metadata & Signing Certificate
+      - name: Inspect Debug APK Metadata & Signing Certificate
         run: |
+          set -euo pipefail
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK_PATH"
 
@@ -65,13 +67,13 @@ jobs:
           APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
 
           {
-            echo "## Network Analysis 3.0 — Build Summary"
+            echo "## Network Analysis 3.0 — Debug Build Summary"
             echo ""
             echo "| Property | Value |"
             echo "| :--- | :--- |"
             echo "| **APK File** | \`${APK_PATH}\` |"
             echo "| **Size** | \`${APK_SIZE}\` |"
-            echo "| **SHA-256** | \`${APK_SHA256}\` |"
+            echo "| **File SHA-256** | \`${APK_SHA256}\` |"
             echo ""
             if [ -n "$AAPT2" ]; then
               echo "### Manifest & Permissions (\`aapt2 dump badging\`)"
@@ -106,3 +108,172 @@ jobs:
             app/build/reports/lint-results-debug.xml
           retention-days: 14
           if-no-files-found: warn
+
+  build-release-apk:
+    name: Build & Verify Signed Release APK
+    needs: build-and-audit
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Release Signing Secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          SET_COUNT=0
+          for NAME in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!NAME:-}" ]; then
+              SET_COUNT=$((SET_COUNT + 1))
+            else
+              MISSING="${MISSING}${MISSING:+, }${NAME}"
+            fi
+          done
+
+          if [ "$SET_COUNT" -eq 4 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "All 4 release signing secrets are configured."
+          elif [ "$SET_COUNT" -gt 0 ]; then
+            echo "::error::Incomplete release signing secrets. Missing: ${MISSING}"
+            exit 1
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::Tagged release requires all 4 signing secrets. Missing: ${MISSING}"
+            exit 1
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release signing secrets not configured yet (${MISSING}). Skipping signed release APK build."
+            {
+              echo "## Release APK Signing — Skipped"
+              echo ""
+              echo "Add these 4 GitHub Secrets (**Settings → Secrets and variables → Actions**) to build a signed Release APK:"
+              echo "- \`ANDROID_KEYSTORE_BASE64\`"
+              echo "- \`ANDROID_KEYSTORE_PASSWORD\`"
+              echo "- \`ANDROID_KEY_ALIAS\`"
+              echo "- \`ANDROID_KEY_PASSWORD\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up JDK 17 (Temurin)
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        if: steps.signing.outputs.configured == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Ensure Android SDK Platform 35 & Build Tools
+        if: steps.signing.outputs.configured == 'true'
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode & Validate Release Keystore
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/network-analysis-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > /dev/null
+          echo "RELEASE_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Assemble Signed Release APK
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon assembleRelease --stacktrace
+
+      - name: Verify Signed Release APK & Print Fingerprints
+        if: steps.signing.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_PATH"
+
+          APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+
+          AAPT2=$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n1)
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in ANDROID_HOME/build-tools"
+            exit 1
+          fi
+
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+
+          {
+            echo "## Network Analysis 3.0 — Signed Release APK"
+            echo ""
+            echo "| Property | Value |"
+            echo "| :--- | :--- |"
+            echo "| **APK File** | \`${APK_PATH}\` |"
+            echo "| **Size** | \`${APK_SIZE}\` |"
+            echo "| **File SHA-256** | \`${APK_SHA256}\` |"
+            echo ""
+            if [ -n "$AAPT2" ]; then
+              echo "### Manifest & Permissions (\`aapt2 dump badging\`)"
+              echo '```text'
+              "$AAPT2" dump badging "$APK_PATH" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|uses-permission:|application-label:)" || true
+              echo '```'
+            fi
+            echo "### Release Signing Certificate Verification"
+            echo '```text'
+            echo "$CERT_INFO" | grep -E "(Verifies|Verified using|Signer #1 certificate (DN|SHA-256|SHA-1))" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: network-analysis-v3-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload R8 ProGuard Mapping
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: network-analysis-v3-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.configured == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: true
+
+      - name: Remove Temporary Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/network-analysis-release.jks"

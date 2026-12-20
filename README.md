@@ -1,6 +1,6 @@
 # Network Analysis — Android UI/UX 3.0
 
-Aplikasi Android diagnostik rangkaian moden berasaskan **Kotlin + Jetpack Compose + Material 3** dengan reka bentuk **Glassmorphism UI/UX 3.0** (tema Gelap & Cerah, aksen Indigo, Electric Blue, dan Purple), dilengkapi templat aliran kerja **GitHub Actions CI/CD** untuk ujian automatik, semakan lint, dan binaan fail APK.
+Aplikasi Android diagnostik rangkaian moden berasaskan **Kotlin + Jetpack Compose + Material 3** dengan reka bentuk **Glassmorphism UI/UX 3.0** (tema Gelap & Cerah, aksen Indigo, Electric Blue, dan Purple), dilengkapi templat aliran kerja **GitHub Actions CI/CD** untuk ujian automatik, semakan lint, binaan APK Debug, dan binaan **APK Release bertandatangan keystore**.
 
 ## Ciri-Ciri Utama
 - **Overview Dashboard:** Tolok kesihatan rangkaian (`HealthRadialGauge`), status sambungan masa nyata (`Wi-Fi`, `Cellular`, `Ethernet`, `VPN`, `Validated`), graf trafik langsung (`TrafficStats` setiap 2 saat), maklumat IP/Gateway/DNS/MTU/Private DNS, dan sejarah diagnostik.
@@ -16,7 +16,7 @@ Aplikasi Android diagnostik rangkaian moden berasaskan **Kotlin + Jetpack Compos
 ## Struktur Projek
 ```text
 Network-Analysis-/
-├── .github/workflows/android-ci.yml
+├── ci/android-ci.yml                  # Pindahkan ke .github/workflows/android-ci.yml
 ├── docs/ARCHITECTURE_AUDIT.md
 ├── gradle/wrapper/gradle-wrapper.properties
 ├── build.gradle.kts
@@ -36,19 +36,36 @@ Network-Analysis-/
 ```
 
 ## Muat Turun APK daripada GitHub Actions
-1. Buka tab **Actions** dalam repositori ini.
-2. Pilih workflow **Android CI/CD — Test & Build APK**.
+1. Pindahkan `ci/android-ci.yml` ke `.github/workflows/android-ci.yml`.
+2. Buka tab **Actions** dalam repositori ini dan pilih workflow **Android CI/CD — Test & Build APK**.
 3. Klik run terkini yang berjaya (**hijau**).
-4. Di bahagian **Artifacts**, muat turun **`network-analysis-v3-debug-apk`**.
-5. Laporan ujian unit & lint boleh dimuat turun daripada **`test-and-lint-reports`**, dan cap jari SHA-1 / SHA-256 APK dipaparkan dalam ringkasan (**Summary**) run tersebut.
+4. Di bahagian **Artifacts**:
+   - **`network-analysis-v3-debug-apk`** — APK debug.
+   - **`network-analysis-v3-release-apk`** — APK release bertandatangan (apabila 4 secrets keystore telah diset).
+   - **`network-analysis-v3-release-mapping`** — Fail mapping R8/ProGuard.
+   - **`test-and-lint-reports`** — Laporan ujian unit & lint.
 
-## Mengaktifkan Google Sign-In Sebenar (Pilihan)
-1. Buka **Settings → Secrets and variables → Actions** dalam repositori GitHub ini.
-2. Tambah secret baharu bernama `GOOGLE_WEB_CLIENT_ID` dengan Web Client ID OAuth 2.0 anda daripada Google Cloud Console.
-3. Jalankan semula workflow **Android CI/CD** melalui butang **Run workflow**.
+## Mengaktifkan Release APK Bertandatangan Keystore (GitHub Secrets)
+1. Jana keystore `.jks` di luar folder repo (supaya tidak ter-commit).
+2. Tukar fail keystore kepada teks Base64 satu baris.
+3. Buka **Settings → Secrets and variables → Actions** dan tambah 4 secrets ini:
+   - `ANDROID_KEYSTORE_BASE64` — kandungan Base64 fail keystore
+   - `ANDROID_KEYSTORE_PASSWORD` — kata laluan keystore
+   - `ANDROID_KEY_ALIAS` — nama alias kekunci
+   - `ANDROID_KEY_PASSWORD` — kata laluan kekunci alias
+4. Pilihan: tambah `GOOGLE_WEB_CLIENT_ID` jika mahu Google Sign-In aktif (pastikan SHA-1 sijil **release** dari halaman **Summary** Actions turut didaftarkan dalam Google Cloud Console).
+5. Push ke `main`, klik **Run workflow**, atau push tag `v3.0.0` untuk menerbitkan GitHub Release bersama APK bertandatangan secara automatik.
 
 ## Binaan Tempatan (Pilihan)
 ```bash
+# Debug
 gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
+
+# Release bertandatangan (melalui pemboleh ubah persekitaran)
+export RELEASE_KEYSTORE_PATH="/laluan/selamat/release.jks"
+export RELEASE_KEYSTORE_PASSWORD="kata-laluan-keystore"
+export RELEASE_KEY_ALIAS="networkanalysis"
+export RELEASE_KEY_PASSWORD="kata-laluan-key"
+gradle --no-daemon assembleRelease
 ```
-Hasil APK debug: `app/build/outputs/apk/debug/app-debug.apk`.
+Hasil APK release: `app/build/outputs/apk/release/app-release.apk`.
